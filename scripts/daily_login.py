@@ -58,7 +58,7 @@ def main():
         rs = c.eval("document.readyState", 12)
         tl = c.eval("document.title", 12)
         if rs == "complete" and tl and "Just a moment" not in str(tl):
-            if f"Profile - {USER}" in str(tl):
+            if (USER in str(tl)) and "Just a moment" not in str(tl):
                 ok = True
                 print(f"    登录态确认 title={tl} @{i}", flush=True)
             else:
