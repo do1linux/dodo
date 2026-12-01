@@ -18,7 +18,7 @@ jobs:
         run: python3 scripts/gh_daily_login.py
         env:
           SIMULAR_BOX_TOKEN: ${{ secrets.SIMULAR_BOX_TOKEN }}
-          SIMULAR_BOX_ID: ${{ vars.SIMULAR_BOX_ID }}
+          # SIMULAR_BOX_ID 走 gh_daily_login.py 默认值 cb-f4e21da7bd38，无需在 GH 设 variable
       - name: 登录失败提醒（cookie 过期）
         if: steps.login.outcome == 'failure'
         run: echo "::error::cookie 大概率过期，需人工补一次登录刷新 /workspace/ldprofile 里的 _forum_session。"
