@@ -1,0 +1,24 @@
+name: LinuxDo Daily Login
+
+on:
+  schedule:
+    - cron: "17 0 * * *"   # UTC 00:17 = 北京 08:17
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  daily-login:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 每日登录 linux.do（经 box MCP 唤醒 + 执行）
+        id: login
+        run: python3 scripts/gh_daily_login.py
+        env:
+          SIMULAR_BOX_TOKEN: ${{ secrets.SIMULAR_BOX_TOKEN }}
+          SIMULAR_BOX_ID: ${{ vars.SIMULAR_BOX_ID }}
+      - name: 登录失败提醒（cookie 过期）
+        if: steps.login.outcome == 'failure'
+        run: echo "::error::cookie 大概率过期，需人工补一次登录刷新 /workspace/ldprofile 里的 _forum_session。"
