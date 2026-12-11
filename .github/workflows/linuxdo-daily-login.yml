@@ -20,9 +20,13 @@ jobs:
           SIMULAR_BOX_TOKEN: ${{ secrets.SIMULAR_BOX_TOKEN }}
           # SIMULAR_BOX_ID 走 gh_daily_login.py 默认值 cb-f4e21da7bd38
 
-      - name: 登录失败提醒（box 侧登录态失效）
+      - name: 登录失败提醒
         if: steps.login.outcome == 'failure'
         run: |
-          echo "::error::box 侧登录态失效。真实判据是 /my/preferences 是否被重定向到 /login-preferences；被重定向即未登录。"
-          echo "::error::处置：打开 box view_url 手动访问 linux.do，通过 Cloudflare 挑战并完成登录；登录后 cookie 库应出现 _t（auth token）。"
-          echo "::warning::注意：_forum_session 不是 auth cookie（每个游客都有），不能作为登录态判据；也不要只看 /u/<user> 的 title（公开页匿名同样可见）。"
+          echo "::error::box 侧未登录。真实判据：/my/preferences 被重定向到 /login-preferences 即未登录。"
+          echo "::error::处置（必须用 ldprofile，不能用 view_url 桌面浏览器）："
+          echo "::error::  1) 在 box 执行 /workspace/launch_login.sh（以 ldprofile 起 Chrome，端口 9444）"
+          echo "::error::  2) 在该窗口完成 Cloudflare 挑战 + 验证码登录"
+          echo "::error::  3) 登录成功后 cookie 库应出现 _t（auth token）"
+          echo "::warning::坑1：box view_url 的桌面 Chrome 用 cocoonbox-chrome profile，与自动化读取的 ldprofile 是两套互不相干的 cookie 库 —— 在那里登录自动化读不到。"
+          echo "::warning::坑2：不要用 /u/<user> 的 title 判登录态（公开页匿名同样可见）；_forum_session 也不是 auth cookie（每个游客都有）。"
