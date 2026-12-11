@@ -1,7 +1,7 @@
 name: PROBE CF (throwaway)
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -10,46 +10,11 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: install curl_cffi
         run: pip install -q curl_cffi
       - name: probe
-        run: |
-          python - <<'PY'
-import json, urllib.request
-print("=== runner IP ===")
-try:
-    print(urllib.request.urlopen("https://api.ipify.org", timeout=15).read().decode())
-except Exception as e:
-    print("ip err", e)
-try:
-    info = json.load(urllib.request.urlopen("https://ipinfo.io/json", timeout=15))
-    print("org:", info.get("org"), "| city:", info.get("city"), "| country:", info.get("country"))
-except Exception as e:
-    print("ipinfo err", e)
-
-from curl_cffi import requests as creq
-print("\n=== 匿名请求（impersonate=chrome）===")
-for url in ("https://linux.do/",
-            "https://linux.do/u/roychuan",
-            "https://linux.do/my/preferences"):
-    try:
-        r = creq.get(url, impersonate="chrome", timeout=30, allow_redirects=False)
-        body = r.text[:4000].lower()
-        cf = any(k in body for k in ("just a moment", "cf-chl", "challenge-platform",
-                                     "attention required", "turnstile", "请稍候"))
-        print("%-40s status=%s len=%d cf=%s loc=%s" % (
-            url, r.status_code, len(r.content), cf, (r.headers.get("location") or "")[:60]))
-    except Exception as e:
-        print("%-40s EXC %s" % (url, e))
-print("\n=== plain urllib（无 TLS 伪装，作对照）===")
-for url in ("https://linux.do/", "https://linux.do/my/preferences"):
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        r = urllib.request.urlopen(req, timeout=20)
-        print("%-40s status=%s len=%d" % (url, r.status, len(r.read())))
-    except Exception as e:
-        print("%-40s EXC %s" % (url, str(e)[:80]))
-PY
+        run: python scripts/probe_cf_gh.py
