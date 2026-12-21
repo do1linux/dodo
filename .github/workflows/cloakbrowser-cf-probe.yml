@@ -1,0 +1,55 @@
+name: CloakBrowser CF Probe
+
+# 一次性实测：验证 GitHub Actions runner + CloakBrowser 能否过 linux.do 的 Cloudflare。
+# 纯匿名访问首页，不登录、不碰账号。
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install system deps (xvfb + chromium libs)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libnss3 libatk1.0-0 libatk-bridge2.0-0 \
+            libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 \
+            libxfixes3 libxrandr2 libgbm1 libasound2 fonts-liberation
+
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install cloakbrowser
+
+      - name: Show runner egress IP and geo
+        run: |
+          echo "--- public ip ---"
+          curl -s --max-time 15 https://api.ipify.org || true
+          echo
+          curl -s --max-time 15 https://ifconfig.co/json || true
+          echo
+
+      - name: Probe Cloudflare with CloakBrowser (xvfb, headed)
+        run: |
+          xvfb-run -a --server-args="-screen 0 1440x900x24" \
+            python scripts/cloakbrowser_cf_probe.py
+          echo "EXIT=$?"
+
+      - name: Summarize verdict
+        if: always()
+        run: |
+          echo "### CloakBrowser CF Probe" >> "$GITHUB_STEP_SUMMARY"
+          echo "See step logs above for FINAL verdict (PASS/BLOCK/ERROR)." >> "$GITHUB_STEP_SUMMARY"
