@@ -62,33 +62,41 @@ async def run_probe(headless_mode) -> int:
         page = await browser.new_page()
         log(f"goto {HOME_URL} ...")
         try:
-            await page.goto(HOME_URL, wait_until="domcontentloaded", timeout=90000)
+            await page.goto(HOME_URL, wait_until="commit", timeout=60000)
+            log("goto returned")
         except Exception as e:
             log(f"[WARN] goto raised: {e!r}")
 
-        deadline = time.time() + 75
+        deadline = time.time() + 90
         title = ""
         html = ""
         verdict = "UNKNOWN"
+        samples = 0
         while time.time() < deadline:
             try:
-                title = await page.title()
-                html = await page.content()
+                # page.content() throws while a navigation is in flight; use JS instead
+                info = await page.evaluate(
+                    "() => ({t: document.title || '', h: (document.documentElement ? document.documentElement.outerHTML : '') || '', u: location.href})"
+                )
+                title = info.get("t", "")
+                html = info.get("h", "")
+                url_now = info.get("u", "")
                 verdict = classify(title, html)
+                samples += 1
+                if samples % 5 == 1:
+                    log(f"sample#{samples} url={url_now!r} title={title!r} verdict={verdict}")
                 if verdict == "PASS":
                     break
             except Exception as e:
-                log(f"sample err: {e!r}")
+                if samples % 5 == 1:
+                    log(f"sample err: {e!r}")
             await asyncio.sleep(3)
 
+        url = "?"
         try:
-            title = await page.title()
             url = page.url
-            html = await page.content()
-            verdict = classify(title, html)
-        except Exception as e:
-            log(f"final sample err: {e!r}")
-            url = "?"
+        except Exception:
+            pass
 
         cookies = []
         try:
