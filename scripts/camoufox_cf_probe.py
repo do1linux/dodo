@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
 """
-Camoufox -> linux.do Cloudflare probe (anonymous only, no login).
+Camoufox -> linux.do 严格验证 probe (anonymous, no login).
 
-Goal: check whether Camoufox (stealth Firefox) can get past linux.do's
-Cloudflare challenge from a GitHub-hosted runner.
+验证要点：
+  1. 是否拿到 cf_clearance
+  2. 是否真正渲染出 linux.do 页面（title 含 LINUX DO / html 非空 / 非 CF 挑战）
+  3. 同一 context 内再 requests 一次（复用浏览器 cookie）看是否能取到 HTML
+  4. 失败时保存截图/HTML 供取证
 
-Verdicts:
-  PASS    page title contains "LINUX DO" and shows no CF challenge markers
-  BLOCK   challenge markers found (title/body)
-  ERROR   browser failed to launch / navigate
+判据最终输出（唯一 PASS 条件）：
+  PASS        -> 页面已通过 CF 且能取到 linux.do 真实内容（title 或 html 命中）
+  CF_COOKIE_ONLY -> 拿到 cf_clearance 但读不到页面内容
+  BLOCK       -> 仍停在 CF 挑战页
+  ERROR       -> 环境错误
 """
-
 import asyncio
 import os
 import sys
 import time
 
-try:
-    from camoufox.async_api import AsyncCamoufox
-except Exception:  # pragma: no cover
-    AsyncCamoufox = None
+HOME_URL = "https://linux.do/"
 
 CF_MARKERS = (
     "just a moment",
@@ -30,9 +30,11 @@ CF_MARKERS = (
     "please wait",
     "请稍候",
     "安全验证",
-    "challenge",
 )
-HOME_URL = "https://linux.do/"
+
+
+def log(msg: str) -> None:
+    print(msg, flush=True)
 
 
 def classify(title: str, html: str) -> str:
@@ -42,108 +44,145 @@ def classify(title: str, html: str) -> str:
         return "BLOCK"
     if "linux do" in t or "linux.do" in t:
         return "PASS"
-    if any(m in h for m in CF_MARKERS):
+    if h and any(m in h for m in CF_MARKERS) and "linux.do" not in h[:3000]:
         return "BLOCK"
+    if h and ("linux.do" in h or "linux do" in h):
+        return "PASS"
     return "UNKNOWN"
 
 
-def log(msg: str) -> None:
-    print(msg, flush=True)
+async def run_once(attempt: int) -> str:
+    from camoufox.async_api import AsyncCamoufox
 
-
-async def run_probe(headless_mode) -> int:
-    log(f"launching Camoufox (headless={headless_mode!r}, os=macos, humanize=True)")
+    log(f"===== attempt {attempt} =====")
     async with AsyncCamoufox(
-        headless=headless_mode,
+        headless=False,
         humanize=True,
         os="macos",
         locale="en-US",
     ) as browser:
         page = await browser.new_page()
-        log(f"goto {HOME_URL} ...")
+        log(f"goto {HOME_URL} (wait_until=load, timeout=60s) ...")
         try:
-            await page.goto(HOME_URL, wait_until="commit", timeout=60000)
-            log("goto returned")
+            await page.goto(HOME_URL, wait_until="load", timeout=60000)
+            log("goto(load) returned")
         except Exception as e:
-            log(f"[WARN] goto raised: {e!r}")
+            log(f"goto(load) raised: {e!r}")
 
-        deadline = time.time() + 90
+        cf_clearance = False
         title = ""
         html = ""
         verdict = "UNKNOWN"
-        samples = 0
-        challenge_saw = False
-        while time.time() < deadline:
-            samples += 1
-            # 1) cookie-based signal (cheap, no JS evaluation involved)
+        deadline = time.time() + 60
+
+        for i in range(1, 25):
+            if time.time() > deadline:
+                break
             try:
-                cookies_now = await page.context.cookies()
-                names = {c.get("name", "") for c in cookies_now}
-                if "cf_clearance" in names:
-                    log(f"sample#{samples}: cf_clearance present")
-            except Exception:
-                pass
-            # 2) try short-timeout title read; never block the loop
+                cookies = await page.context.cookies()
+                cf_clearance = any(c.get("name") == "cf_clearance" for c in cookies)
+            except Exception as e:
+                log(f"cookie read err: {e!r}")
             try:
-                t = await asyncio.wait_for(page.title(), timeout=4)
-                if t:
-                    title = t
-                    verdict = classify(t, "")
-                    if samples % 4 == 1:
-                        log(f"sample#{samples} title={t!r} verdict={verdict}")
-                    if verdict == "PASS":
-                        break
-            except Exception:
-                pass
+                title = await asyncio.wait_for(page.title(), timeout=5)
+            except Exception as e:
+                log(f"title read err: {e!r}")
+            try:
+                html = await asyncio.wait_for(page.content(), timeout=8)
+            except Exception as e:
+                log(f"content read err: {e!r}")
+            verdict = classify(title, html)
+            log(f"s{i}: cf={cf_clearance} title={title!r} html_len={len(html)} verdict={verdict}")
+            if verdict == "PASS":
+                break
             await asyncio.sleep(3)
 
-        url = "?"
+        if verdict != "PASS" and cf_clearance:
+            verdict = "CF_COOKIE_ONLY"
+
+        # 取证：截图 + html 片段
         try:
-            url = page.url
+            await page.screenshot(path="camoufox_probe_screenshot.png", timeout=15000)
+            log("screenshot saved: camoufox_probe_screenshot.png")
+        except Exception as e:
+            log(f"screenshot err: {e!r}")
+        try:
+            log(f"html sample: {html[:300]!r}")
         except Exception:
             pass
 
-        cookies = []
+        # 复用浏览器 cookie 做一次 requests（看非浏览器请求能否取到内容）
         try:
+            import urllib.request
             cookies = await page.context.cookies()
-        except Exception:
-            pass
-        cookie_names = sorted({c.get("name", "") for c in cookies})
+            cookie_header = "; ".join(
+                f"{c['name']}={c['value']}"
+                for c in cookies
+                if str(c.get("domain", "")).endswith("linux.do")
+            )
+            ua = ""
+            try:
+                ua = await asyncio.wait_for(page.evaluate("navigator.userAgent"), timeout=5)
+            except Exception:
+                pass
+            log(f"cookie names: {sorted(c['name'] for c in cookies if str(c.get('domain','')).endswith('linux.do'))}")
+            req = urllib.request.Request(
+                HOME_URL,
+                headers={
+                    "User-Agent": ua or "Mozilla/5.0",
+                    "Cookie": cookie_header,
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                },
+            )
+            try:
+                resp = urllib.request.urlopen(req, timeout=30)
+                body = resp.read().decode("utf-8", "replace")
+                low = body.lower()
+                log(f"HTTP follow-up: status={resp.status} len={len(body)}")
+                if "just a moment" in low:
+                    log("HTTP follow-up: STILL_CHALLENGED")
+                elif "linux do" in low or "linux.do" in low:
+                    log("HTTP follow-up: REAL_HTML_OK")
+                else:
+                    log(f"HTTP follow-up: html sample={body[:200]!r}")
+            except Exception as e:
+                log(f"HTTP follow-up err: {e!r}")
+        except Exception as e:
+            log(f"follow-up err: {e!r}")
 
-        # cookie-based fallback verdict: CF write-scope clearance cookie delivered
-        if verdict != "PASS" and "cf_clearance" in cookie_names:
-            verdict = "CHALLENGE_PASSED(cookie)"
-        log(f"samples={samples}")
-
-        log("-" * 60)
-        log(f"FINAL url    : {url}")
-        log(f"FINAL title  : {title!r}")
-        log(f"FINAL verdict: {verdict}")
-        log(f"html length  : {len(html)}")
-        log(f"cookie names : {cookie_names}")
-        log(f"body sample  : {html[:400]!r}")
-        log("-" * 60)
-        return 0 if verdict.startswith("PASS") or verdict.startswith("CHALLENGE_PASSED") else (1 if verdict == "BLOCK" else 2)
+        return verdict
 
 
 def main() -> int:
     log("=" * 60)
-    log("Camoufox -> linux.do Cloudflare probe")
+    log("Camoufox -> linux.do STRICT probe")
     log("=" * 60)
-    if AsyncCamoufox is None:
-        log("[ERROR] camoufox import failed")
-        return 3
-    log(f"camoufox imported; DISPLAY={os.environ.get('DISPLAY')!r}")
+    mode = os.environ.get("PROBE_ATTEMPTS", "2")
+    attempts = max(1, int(mode))
 
-    mode = os.environ.get("CAMOUFOX_PROBE_HEADLESS", "False")
-    mode = False if mode.lower() == "false" else (mode if mode != "true" else True)
-    try:
-        return asyncio.run(run_probe(mode))
-    except Exception as e:
-        log(f"[ERROR] probe failed: {e!r}")
-        import traceback
-        traceback.print_exc()
-        return 3
+    results = []
+    for n in range(1, attempts + 1):
+        try:
+            v = asyncio.run(run_once(n))
+        except Exception as e:
+            log(f"[ERROR] attempt {n}: {e!r}")
+            import traceback
+            traceback.print_exc()
+            v = "ERROR"
+        results.append(v)
+        log(f">>> attempt {n} verdict: {v}")
+
+    log("=" * 60)
+    log(f"ALL VERDICTS: {results}")
+    log("=" * 60)
+
+    if any(v == "PASS" for v in results):
+        return 0
+    if any(v == "CF_COOKIE_ONLY" for v in results):
+        return 1
+    if all(v == "BLOCK" for v in results):
+        return 2
+    return 3
 
 
 if __name__ == "__main__":

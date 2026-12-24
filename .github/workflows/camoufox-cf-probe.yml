@@ -1,9 +1,12 @@
 name: Camoufox CF Probe
 
-# 一次性实测：验证 GitHub Actions runner + Camoufox（stealth Firefox，Xvfb 有头）
-# 能否通过 linux.do 的 Cloudflare 挑战。纯匿名，不登录账号。
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      attempts:
+        description: "how many probe attempts"
+        required: false
+        default: "2"
 
 permissions:
   contents: read
@@ -11,7 +14,7 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-22.04
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -22,7 +25,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install system deps (xvfb + firefox libs)
+      - name: Install system deps
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb libgtk-3-0 libdbus-glib-1-2 libasound2 \
@@ -41,19 +44,22 @@ jobs:
           echo "--- public ip ---"
           curl -s --max-time 15 https://api.ipify.org || true
           echo
-          curl -s --max-time 15 https://ifconfig.me || true
-          echo
 
-      - name: Probe Cloudflare with Camoufox (xvfb, headed)
+      - name: Strict probe (xvfb, headed)
         env:
-          CAMOUFOX_PROBE_HEADLESS: "False"
+          PROBE_ATTEMPTS: ${{ inputs.attempts }}
         run: |
+          set +e
           xvfb-run -a --server-args="-screen 0 1440x900x24" \
             python scripts/camoufox_cf_probe.py
           echo "EXIT=$?"
 
-      - name: Summarize verdict
+      - name: Upload evidence
         if: always()
-        run: |
-          echo "### Camoufox CF Probe" >> "$GITHUB_STEP_SUMMARY"
-          echo "See step logs above for FINAL verdict (PASS/BLOCK/ERROR)." >> "$GITHUB_STEP_SUMMARY"
+        uses: actions/upload-artifact@v4
+        with:
+          name: camoufox-probe-evidence
+          path: |
+            camoufox_probe_screenshot.png
+          if-no-files-found: ignore
+          retention-days: 3
