@@ -1,0 +1,43 @@
+name: Camoufox Strict Probe
+
+# 严格验证：Camoufox 过 CF 后，用拿到的 cf_clearance + 同 UA 发 HTTP 请求，
+# 看能否拿到 linux.do 的真正 HTML（而不是 Just a moment 挑战页）。
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgtk-3-0 libdbus-glib-1-2 libasound2 \
+            libx11-xcb1 libxtst6 libxrandr2 libgbm1 fonts-liberation
+
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install camoufox==0.4.11 || pip install camoufox
+
+      - name: Fetch Camoufox browser
+        run: python -m camoufox fetch
+
+      - name: Strict probe (xvfb, headed)
+        run: |
+          xvfb-run -a --server-args="-screen 0 1440x900x24" \
+            python scripts/camoufox_strict_probe.py
+          echo "EXIT=$?"
