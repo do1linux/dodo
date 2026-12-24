@@ -72,24 +72,29 @@ async def run_probe(headless_mode) -> int:
         html = ""
         verdict = "UNKNOWN"
         samples = 0
+        challenge_saw = False
         while time.time() < deadline:
+            samples += 1
+            # 1) cookie-based signal (cheap, no JS evaluation involved)
             try:
-                # page.content() throws while a navigation is in flight; use JS instead
-                info = await page.evaluate(
-                    "() => ({t: document.title || '', h: (document.documentElement ? document.documentElement.outerHTML : '') || '', u: location.href})"
-                )
-                title = info.get("t", "")
-                html = info.get("h", "")
-                url_now = info.get("u", "")
-                verdict = classify(title, html)
-                samples += 1
-                if samples % 5 == 1:
-                    log(f"sample#{samples} url={url_now!r} title={title!r} verdict={verdict}")
-                if verdict == "PASS":
-                    break
-            except Exception as e:
-                if samples % 5 == 1:
-                    log(f"sample err: {e!r}")
+                cookies_now = await page.context.cookies()
+                names = {c.get("name", "") for c in cookies_now}
+                if "cf_clearance" in names:
+                    log(f"sample#{samples}: cf_clearance present")
+            except Exception:
+                pass
+            # 2) try short-timeout title read; never block the loop
+            try:
+                t = await asyncio.wait_for(page.title(), timeout=4)
+                if t:
+                    title = t
+                    verdict = classify(t, "")
+                    if samples % 4 == 1:
+                        log(f"sample#{samples} title={t!r} verdict={verdict}")
+                    if verdict == "PASS":
+                        break
+            except Exception:
+                pass
             await asyncio.sleep(3)
 
         url = "?"
@@ -105,6 +110,11 @@ async def run_probe(headless_mode) -> int:
             pass
         cookie_names = sorted({c.get("name", "") for c in cookies})
 
+        # cookie-based fallback verdict: CF write-scope clearance cookie delivered
+        if verdict != "PASS" and "cf_clearance" in cookie_names:
+            verdict = "CHALLENGE_PASSED(cookie)"
+        log(f"samples={samples}")
+
         log("-" * 60)
         log(f"FINAL url    : {url}")
         log(f"FINAL title  : {title!r}")
@@ -113,7 +123,7 @@ async def run_probe(headless_mode) -> int:
         log(f"cookie names : {cookie_names}")
         log(f"body sample  : {html[:400]!r}")
         log("-" * 60)
-        return 0 if verdict == "PASS" else (1 if verdict == "BLOCK" else 2)
+        return 0 if verdict.startswith("PASS") or verdict.startswith("CHALLENGE_PASSED") else (1 if verdict == "BLOCK" else 2)
 
 
 def main() -> int:
